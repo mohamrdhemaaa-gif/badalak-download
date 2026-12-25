@@ -1,0 +1,37 @@
+# بينزّل ملف النسخة المكتوبة في release.json، يتأكد منه، وينشره في Releases (مخزن دايم)
+name: publish-apk
+on:
+  push:
+    branches: [main]
+    paths: [release.json, .github/workflows/publish.yml]
+permissions:
+  contents: write
+concurrency: publish-apk
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Download, verify, publish
+        shell: bash
+        run: |
+          set -euo pipefail
+          V=$(jq -r .version release.json); C=$(jq -r .versionCode release.json); SRC=$(jq -r .source release.json)
+          [[ "$V" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && "$C" =~ ^[0-9]+$ ]] || { echo "bad version"; exit 1; }
+          [[ "$SRC" =~ ^https://expo\.dev/artifacts/eas/[A-Za-z0-9_-]+\.apk$ ]] || { echo "bad source"; exit 1; }
+          if gh release view "v$V" >/dev/null 2>&1; then echo "v$V already published, leaving it as is"; exit 0; fi
+          F="badalak-$V.apk"
+          curl -fsSL --retry 3 -o "$F" "$SRC"
+          BT=$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)
+          INFO=$("$BT/aapt2" dump badging "$F" | grep -m1 '^package:'); echo "$INFO"
+          grep -q "name='com.badalak.app'" <<<"$INFO"
+          grep -q "versionCode='$C'" <<<"$INFO"
+          grep -q "versionName='$V'" <<<"$INFO"
+          "$BT/apksigner" verify --print-certs "$F" | tee certs.txt
+          SUM=$(sha256sum "$F" | cut -d' ' -f1); SIZE=$(stat -c %s "$F"); echo "size=$SIZE sha256=$SUM"
+          printf 'بدالك %s لأندرويد\n\nالتحميل من الصفحة الرسمية: https://badalak.vercel.app/download\n\nSHA-256: `%s`\n' "$V" "$SUM" > notes.md
+          gh release create "v$V" "$F" --target "$GITHUB_SHA" --title "بدالك $V" --notes-file notes.md --latest
